@@ -1,38 +1,21 @@
 # Fabric Real-Time Bike Analytics
 
-An end-to-end real-time analytics solution built with Microsoft Fabric Trial using the London Bike Share sample stream.
+[![CI](https://img.shields.io/badge/CI-GitHub_Actions_(Pytest_%7C_Ruff)-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![Microsoft Fabric](https://img.shields.io/badge/Microsoft_Fabric-Real--Time_Intelligence-117865?logo=microsoft&logoColor=white)](#architecture)
+[![KQL](https://img.shields.io/badge/Query_Language-KQL-0078D4?logo=azuredataexplorer&logoColor=white)](#validation--operational-kql-queries)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-The project demonstrates real-time event ingestion, parallel stream processing, KQL analytics, operational monitoring, live visualization, state-transition alerting, data-quality validation, and GitHub source control.
+An end-to-end real-time streaming analytics, observability, and alerting platform built on **Microsoft Fabric Real-Time Intelligence**, processing the **London Bike Share sample stream** with automated KQL data-quality validation and CI/CD governance.
 
-## Solution overview
+---
 
-The solution continuously processes London Bike Share events through two independent data paths:
+## TL;DR
 
-1. **Raw data path**
-   - Preserves incoming bike-share events without transformation.
-   - Writes source-aligned events to the `BikeShareRaw` KQL table.
+- **Problem:** Streaming mobility pipelines require sub-minute operational visibility, strict aggregation grain guarantees, and noise-free alerting without overwhelming downstream recipients.
+- **Solution:** Built a dual-path streaming pipeline in Microsoft Fabric (`Eventstream` → `Eventhouse / KQL` → `Real-Time Dashboard` & `Activator`) using the London Bike Share sample stream, governed by automated CI checks (`Pytest`, `Ruff` via GitHub Actions) and `Dev → Test` ALM promotion via Fabric Deployment Pipelines.
+- **Result:** Validated continuous ingestion at ~1s max watermark delay across **8.59M+ raw events** and **19 London neighbourhoods** with **0 duplicate grain keys**, **0 schema/range violations**, a threshold-crossing Teams alert rule configured (`Decreases below 50`), and automated CI/CD regression checks.
 
-2. **Minute aggregation path**
-   - Groups events by `Neighbourhood`.
-   - Calculates `SUM(No_Bikes)`.
-   - Uses one-minute tumbling windows.
-   - Writes aggregated results to the `BikeAvailabilityMinute` KQL table.
-
-The persisted data supports latest-state operational analysis, neighbourhood availability monitoring, minute-level historical trends, threshold-crossing alerts, dashboard visualization, and independent data-quality validation.
-
-## Project screenshots
-
-### Microsoft Fabric workspace
-
-The workspace contains the synchronized Real-Time Dashboard, Eventhouse, KQL databases, Eventstream, and Activator artifacts.
-
-![Microsoft Fabric workspace with synchronized real-time analytics artifacts](workspace-overview.png)
-
-### Real-Time Dashboard
-
-The operational dashboard presents exact live KPIs, neighbourhood rankings, availability details, and a time-filtered availability trend.
-
-![Microsoft Fabric Real-Time Dashboard for London Bike Share availability](real-time-dashboard.png)
+---
 
 ## Architecture
 
@@ -46,168 +29,105 @@ London Bike Share Sample Stream
         |                                      |
         v                                      v
 BikeAnalyticsDestination       GroupBikeAvailabilityByNeighbourhood
+        |                       (1-min Tumbling Window, SUM(No_Bikes))
+        v                                      |
+  BikeShareRaw                                 v
+        |                         BikeAvailabilityDestination
+        |                                      |
+        +------------------+-------------------+
+                           |
+                           v
+                   BikeAnalyticsKQL
+                           |
+        +------------------+-------------------+
         |                                      |
         v                                      v
-  BikeShareRaw                     BikeAvailabilityDestination
+BikeAnalyticsDashboard           BikeAvailabilityActivator
                                                |
                                                v
-                                  BikeAvailabilityMinute
-                |
-                v
-        BikeAnalyticsKQL
-                |
-        +-------+-------------------+
-        |                           |
-        v                           v
-BikeAnalyticsDashboard   BikeAvailabilityActivator
-                                    |
-                                    v
-                          Microsoft Teams action
+                                     Microsoft Teams action
 ```
 
-## Microsoft Fabric components
+### Fabric Components
 
-| Component | Fabric item | Purpose |
+| Layer / Role | Fabric Item | Purpose |
 |---|---|---|
-| Workspace | `Fabric Real-Time Bike Analytics` | Hosts the complete real-time solution |
-| Eventhouse | `BikeAnalyticsEventhouse` | Hosts the KQL databases |
-| Operational KQL database | `BikeAnalyticsKQL` | Stores and exposes real-time analytical data |
-| Eventstream | `BikeAnalyticsEventstream` | Ingests and processes London Bike Share events |
-| Raw source | `BikeShareSource` | Microsoft Fabric sample-stream source |
-| Raw destination | `BikeAnalyticsDestination` | Writes source events into the raw table |
-| Stream operator | `GroupBikeAvailabilityByNeighbourhood` | Produces neighbourhood-level minute aggregations |
-| Aggregated destination | `BikeAvailabilityDestination` | Writes minute results into the aggregated table |
-| Raw table | `BikeShareRaw` | Stores source-aligned streaming events |
-| Aggregated table | `BikeAvailabilityMinute` | Stores minute-level neighbourhood aggregations |
-| KQL Queryset | `BikeAnalyticsKQL_queryset` | Contains validation and operational KQL queries |
-| Real-Time Dashboard | `BikeAnalyticsDashboard` | Presents live operational metrics and trends |
-| Activator | `BikeAvailabilityActivator` | Monitors threshold crossings and initiates Teams actions |
+| Storage & Compute | `BikeAnalyticsEventhouse` / `BikeAnalyticsKQL` | Hosts raw and minute-aggregated KQL tables |
+| Ingestion & Stream Processing | `BikeAnalyticsEventstream` (`BikeShareSource`) | Parallel raw ingestion and 1-minute tumbling aggregations |
+| Raw Table | `BikeShareRaw` | Immutable event history across 120 bike points |
+| Aggregated Table | `BikeAvailabilityMinute` | Deterministic `(Neighbourhood, Window_End_Time)` grain |
+| Analytics & Validation | `BikeAnalyticsKQL_queryset` | Operational snapshots, grain checks, and gap detection |
+| Visualization | `BikeAnalyticsDashboard` | Live KPIs, neighbourhood rankings, and time-filtered trends |
+| Alerting | `BikeAvailabilityActivator` | State-transition threshold alerting to Microsoft Teams |
 
-The Eventhouse also contains its default KQL database. The operational Eventstream destinations used by this project write to `BikeAnalyticsKQL`.
+### Workspace & Dashboard Previews
 
-## Streaming transformation
+![Microsoft Fabric workspace with synchronized real-time analytics artifacts](workspace-overview.png)
+![Microsoft Fabric Real-Time Dashboard for London Bike Share availability](real-time-dashboard.png)
 
-`GroupBikeAvailabilityByNeighbourhood` uses the following configuration:
+---
 
-| Setting | Value |
+## Key Engineering Decisions
+
+| Decision | Rationale & Rejected Alternatives |
 |---|---|
-| Aggregation | `SUM(No_Bikes)` |
-| Output field | `TotalBikes` |
-| Grouping field | `Neighbourhood` |
-| Window type | `Tumbling` |
-| Window duration | `1 minute` |
-| Window offset | `0 seconds` |
-| Window timestamp | `Window_End_Time` |
+| **Dual-path Eventstream (Raw + Aggregated)** | Decouples immutable event replay and latest-point snapshots (`BikeShareRaw`) from low-latency trend charts and alerting (`BikeAvailabilityMinute`). *Rejected:* single raw table with query-time aggregation, which increases dashboard and alert compute latency across 8.5M+ rows. |
+| **1-minute Tumbling Window (`0s` offset, `Window_End_Time`)** | Enforces non-overlapping, deterministic `(Neighbourhood, Window_End_Time)` grain with ~1s watermark lag. *Rejected:* hopping or sliding windows, which complicate grain deduplication and amplify storage for minute-level KPIs. |
+| **Edge-triggered alert (`Decreases below 50`)** | Detects state transitions (`>= 50 → < 50`) rather than persistent states, preventing alert storms and Fabric Activator throttling. *Rejected:* persistent level trigger (`Is less than 50`), which previously caused excessive activations and temporary recipient throttling. |
+| **No synthetic backfilling for missing windows** | Preserves auditability and data truthfulness in append-only telemetry (`2026-11-08 02:47–02:49 UTC`). *Rejected:* synthetic interpolation or forward-filling, which would mask real platform/stream continuity incidents. |
+| **Real-Time Dashboard over Power BI App** | Supports native sub-minute live refresh, `_startTime`/`_endTime` KQL parameter binding, and `arg_max()` snapshots directly on KQL tables. *Rejected:* a separate Power BI report/workspace app, which would duplicate analytical logic. |
+| **CI validation (`Pytest` + `Ruff`) before Fabric promotion** | Validates KQL query contracts and Python hygiene on every GitHub push prior to `Dev → Test` Deployment Pipeline promotion. *Rejected:* manual-only validation inside the Fabric UI after deployment. |
 
-The output grain is one row per neighbourhood and completed minute window.
+---
 
-The resulting `BikeAvailabilityMinute` table contains `Neighbourhood`, `TotalBikes`, and `Window_End_Time`.
+## Data Model & Streaming Transformation
 
-## Eventstream operational validation
+- **Raw Path (`BikeShareRaw`):** Preserves incoming JSON payloads from the sample stream without transformation. Repeated `BikepointID` values represent historical observations over time (not a unique table key).
+- **Aggregated Path (`BikeAvailabilityMinute`):** Produced by `GroupBikeAvailabilityByNeighbourhood` (`SUM(No_Bikes)` grouped by `Neighbourhood`, `1-minute` tumbling window, `0s` offset, timestamped on `Window_End_Time`).
+  - **Logical Key / Grain:** `(Neighbourhood, Window_End_Time)` — strictly 1 row per neighbourhood per completed minute.
+- **Runtime Telemetry (Observed):** Active ingestion with **0 backlogged events**, **0 runtime/deserialization/conversion errors**, and **~1s max watermark delay**.
 
-The aggregated destination was validated with current Eventstream telemetry. The observed destination configuration included:
+---
 
-- workspace: `Fabric Real-Time Bike Analytics`
-- Eventhouse: `BikeAnalyticsEventhouse`
-- KQL database: `BikeAnalyticsKQL`
-- destination table: `BikeAvailabilityMinute`
-- input format: JSON
-- event processing before ingestion: enabled
+## Data Quality & Stream-Continuity Audit
 
-The observed runtime telemetry showed active live ingestion, zero backlogged input events, zero runtime errors, zero deserialization errors, zero data-conversion errors, and a maximum watermark delay of approximately one second.
+> **Snapshot Note:** Audit queries below were executed sequentially on **November 11, 2026** while `BikeAnalyticsEventstream` remained live. Because new minute windows continuously arrive during execution, row and window totals differ slightly across sequential query snapshots (e.g., `+19` rows between consecutive minute-table queries reflects `1` newly completed minute across `19` neighbourhoods).
 
-## Data model and grains
+### Validated Quality & Grain Metrics (Sequential Snapshots)
 
-### Raw event table
+| Scope | Metric | Validated Result |
+|---|---|---:|
+| **`BikeShareRaw`** | Raw rows observed (snapshot 1) | 8,595,090 |
+| **`BikeShareRaw`** | Distinct bike points / streets / neighbourhoods | 120 / 120 / 19 |
+| **`BikeShareRaw`** | Nulls, empty IDs, invalid lat/lon, negative bike/dock counts | **0** |
+| **`BikeShareRaw`** | Bike count range / Empty-dock range | `0–46` / `0–42` |
+| **`BikeAvailabilityMinute`** | Aggregated rows / Distinct minute windows (earlier snapshot) | 270,567 / 14,037 |
+| **`BikeAvailabilityMinute`** | Null neighbourhoods, null/negative `TotalBikes`, null timestamps | **0** |
+| **`BikeAvailabilityMinute`** | `TotalBikes` range across neighbourhoods | `16–1,005` |
+| **Grain Check** | Total keys vs. unique `(Neighbourhood, Window_End_Time)` keys (later snapshot) | 270,586 / 270,586 (**0 duplicates, 0 conflicts**) |
 
-`BikeShareRaw` stores the historical stream of bike-point observations. Repeated `BikepointID` values are expected because each bike point produces multiple observations over time. `BikepointID` is therefore not a unique key across the complete raw history.
+### Stream-Continuity Incident
 
-### Minute aggregation table
-
-The logical key of `BikeAvailabilityMinute` is:
+Across the audited timeline snapshot (**14,245 expected minute windows**):
 
 ```text
-Neighbourhood + Window_End_Time
+14,245 expected = 14,242 complete (19/19 neighbourhoods) + 1 partial (7/19) + 2 missing (0 rows)
+(14,243 total observed windows persisted in BikeAvailabilityMinute)
 ```
 
-The grain validation confirmed that every persisted key occurred exactly once, with no duplicated neighbourhood-window keys, no conflicting `TotalBikes` values for the same key, and a maximum of one record per key.
+| Window End Time (UTC) | Status | Detail |
+|---|---|---|
+| `2026-11-08 02:46` | Complete | 19 / 19 neighbourhoods |
+| `2026-11-08 02:47` | Partial | 7 / 19 neighbourhoods |
+| `2026-11-08 02:48–02:49` | Missing | 0 rows (2-minute gap) |
+| `2026-11-08 02:50` | Complete | 19 / 19 neighbourhoods |
 
-## Validated data-quality results
+Root cause could not be determined from retained telemetry and is intentionally documented without unverified attribution or synthetic backfill.
 
-The following values were observed during the project audit on November 11, 2026. Counts continue to increase while the Eventstream remains active.
+### Validation & Operational KQL Queries
 
-### Raw table results
-
-| Metric | Validated result |
-|---|---:|
-| Raw rows observed | 8,595,090 |
-| Distinct bike points | 120 |
-| Distinct streets | 120 |
-| Distinct neighbourhoods | 19 |
-| Missing bike-point identifiers | 0 |
-| Missing street names | 0 |
-| Missing neighbourhood names | 0 |
-| Missing latitude values | 0 |
-| Missing longitude values | 0 |
-| Invalid latitude values | 0 |
-| Invalid longitude values | 0 |
-| Missing bike counts | 0 |
-| Negative bike counts | 0 |
-| Minimum bike count | 0 |
-| Maximum bike count | 46 |
-| Missing empty-dock counts | 0 |
-| Negative empty-dock counts | 0 |
-| Minimum empty-dock count | 0 |
-| Maximum empty-dock count | 42 |
-
-The latest raw ingestion timestamp matched the audit execution period, confirming live ingestion.
-
-### Minute table results
-
-| Metric | Validated result |
-|---|---:|
-| Aggregated rows observed | 270,567 |
-| Distinct neighbourhoods | 19 |
-| Distinct minute windows | 14,037 |
-| Missing neighbourhood names | 0 |
-| Missing `TotalBikes` values | 0 |
-| Negative `TotalBikes` values | 0 |
-| Minimum `TotalBikes` | 16 |
-| Maximum `TotalBikes` | 1,005 |
-| Missing window timestamps | 0 |
-
-The latest minute window and ingestion timestamp were approximately one minute behind the audit execution time, confirming current minute-level processing. Because the stream remained active during validation, subsequent queries returned higher row and window counts.
-
-### Grain-validation results
-
-| Metric | Result |
-|---|---:|
-| Total neighbourhood-window keys | 270,586 |
-| Unique neighbourhood-window keys | 270,586 |
-| Duplicated keys | 0 |
-| Rows in duplicated keys | 0 |
-| Maximum records per key | 1 |
-| Keys with conflicting values | 0 |
-
-The 19-row increase between consecutive audit queries represented one new complete minute window across 19 neighbourhoods.
-
-## Stream-continuity validation
-
-The complete minute-window history contained 14,243 observed minute windows, 14,242 complete windows, one partial window, and two completely missing windows.
-
-| Window end time UTC | Result |
-|---|---|
-| `2026-11-08 02:46` | Complete: 19 neighbourhoods |
-| `2026-11-08 02:47` | Partial: 7 neighbourhoods |
-| `2026-11-08 02:48` | Missing |
-| `2026-11-08 02:49` | Missing |
-| `2026-11-08 02:50` | Complete: 19 neighbourhoods |
-
-The exact root cause could not be determined from the retained data and available telemetry. The project documents the incident as a historical continuity limitation without assigning an unverified cause. No synthetic rows were added, and the incomplete historical period was not manually reconstructed.
-
-## KQL validation examples
-
-### Raw data validation
+<details>
+<summary><strong>1. Raw Data Quality Validation (<code>BikeShareRaw</code>)</strong></summary>
 
 ```kusto
 BikeShareRaw
@@ -233,8 +153,10 @@ BikeShareRaw
     MaximumEmptyDockCount = max(No_Empty_Docks),
     LatestIngestionTime = max(ingestion_time())
 ```
+</details>
 
-### Minute aggregation validation
+<details>
+<summary><strong>2. Minute Aggregation Validation (<code>BikeAvailabilityMinute</code>)</strong></summary>
 
 ```kusto
 BikeAvailabilityMinute
@@ -252,8 +174,10 @@ BikeAvailabilityMinute
     LatestWindowEndTime = max(Window_End_Time),
     LatestIngestionTime = max(ingestion_time())
 ```
+</details>
 
-### Grain validation
+<details>
+<summary><strong>3. Grain & Duplicate-Key Validation</strong></summary>
 
 ```kusto
 BikeAvailabilityMinute
@@ -271,36 +195,27 @@ BikeAvailabilityMinute
     DuplicatedGrainKeys = countif(RecordsPerKey > 1),
     RowsInDuplicatedKeys = sumif(RecordsPerKey, RecordsPerKey > 1),
     MaximumRecordsPerKey = max(RecordsPerKey),
-    KeysWithConflictingValues = countif(
-        RecordsPerKey > 1 and DistinctTotalBikeValues > 1
-    )
+    KeysWithConflictingValues = countif(RecordsPerKey > 1 and DistinctTotalBikeValues > 1)
 ```
+</details>
 
-### Window-completeness validation
+<details>
+<summary><strong>4. Window-Completeness & Gap Detection</strong></summary>
 
 ```kusto
+// Completeness summary
 BikeAvailabilityMinute
-| summarize
-    NeighbourhoodsPerWindow = dcount(Neighbourhood),
-    RowsPerWindow = count()
-    by Window_End_Time
+| summarize NeighbourhoodsPerWindow = dcount(Neighbourhood), RowsPerWindow = count() by Window_End_Time
 | summarize
     TotalWindows = count(),
-    CompleteWindows = countif(
-        NeighbourhoodsPerWindow == 19 and RowsPerWindow == 19
-    ),
-    IncompleteWindows = countif(
-        NeighbourhoodsPerWindow != 19 or RowsPerWindow != 19
-    ),
+    CompleteWindows = countif(NeighbourhoodsPerWindow == 19 and RowsPerWindow == 19),
+    IncompleteWindows = countif(NeighbourhoodsPerWindow != 19 or RowsPerWindow != 19),
     MinimumNeighbourhoodsPerWindow = min(NeighbourhoodsPerWindow),
-    MaximumNeighbourhoodsPerWindow = max(NeighbourhoodsPerWindow),
-    MinimumRowsPerWindow = min(RowsPerWindow),
-    MaximumRowsPerWindow = max(RowsPerWindow)
+    MaximumNeighbourhoodsPerWindow = max(NeighbourhoodsPerWindow)
 ```
 
-### Gap detection
-
 ```kusto
+// Gap detection
 BikeAvailabilityMinute
 | summarize
     RowsPerWindow = count(),
@@ -311,34 +226,26 @@ BikeAvailabilityMinute
 | order by Window_End_Time asc
 | serialize
 | extend PreviousWindowEndTime = prev(Window_End_Time)
-| extend GapMinutes = datetime_diff(
-    "minute",
-    Window_End_Time,
-    PreviousWindowEndTime
-)
-| where
-    GapMinutes > 1
-    or RowsPerWindow != 19
-    or NeighbourhoodsPerWindow != 19
+| extend GapMinutes = datetime_diff("minute", Window_End_Time, PreviousWindowEndTime)
+| where GapMinutes > 1 or RowsPerWindow != 19 or NeighbourhoodsPerWindow != 19
 | project
     PreviousWindowEndTime,
     Window_End_Time,
     GapMinutes,
-    MissingWindowCount = iff(
-        isnull(PreviousWindowEndTime),
-        long(null),
-        GapMinutes - 1
-    ),
+    MissingWindowCount = iff(isnull(PreviousWindowEndTime), long(null), GapMinutes - 1),
     RowsPerWindow,
     NeighbourhoodsPerWindow,
     FirstIngestionTime,
     LatestIngestionTime
 | order by Window_End_Time asc
 ```
+</details>
 
-### Latest operational snapshot
+<details>
+<summary><strong>5. Operational Snapshot & Time-Filtered Trend (Dashboard Queries)</strong></summary>
 
 ```kusto
+// Latest operational snapshot per neighbourhood
 BikeShareRaw
 | summarize arg_max(ingestion_time(), *) by BikepointID
 | summarize
@@ -347,269 +254,111 @@ BikeShareRaw
     BikePoints = dcount(BikepointID)
     by Neighbourhood
 | extend TotalDocks = TotalBikes + TotalEmptyDocks
-| extend AvailabilityPercent = round(
-    100.0 * TotalBikes / TotalDocks,
-    1
-)
+| extend AvailabilityPercent = round(100.0 * TotalBikes / TotalDocks, 1)
 | order by TotalBikes desc
 ```
 
-### Dashboard time-filtered trend
-
 ```kusto
+// Dashboard trend bound to _startTime and _endTime
 BikeAvailabilityMinute
 | where Window_End_Time between (_startTime .. _endTime)
-| summarize
-    TotalAvailableBikes = sum(TotalBikes)
-    by Window_End_Time
+| summarize TotalAvailableBikes = sum(TotalBikes) by Window_End_Time
 | order by Window_End_Time asc
 | render timechart
 ```
+</details>
 
-The default Real-Time Dashboard time parameter affects this visual only because the query explicitly uses `_startTime` and `_endTime`.
+---
 
-## Real-Time Dashboard
+## Real-Time Dashboard & Alerting
 
-`BikeAnalyticsDashboard` provides five operational visuals:
+- **`BikeAnalyticsDashboard`:** Live-refreshing operational view (`Last 1 hour` default window) with 5 visuals: `Total Available Bikes`, `Empty Docks`, `Top 10 Neighbourhoods by Available Bikes`, `Bike Availability by Neighbourhood`, and `Total Bike Availability Trend` (bound to `_startTime` / `_endTime`).
+- **`BikeAvailabilityActivator` (`Low Bike Availability Alert`):**
+  - **Configured Rule:** `Neighbourhood` → `TotalBikes` **`Decreases below`** `50` (`Every time the condition is met`).
+  - **Action:** Microsoft Teams message (`Low bike availability detected`) enriched with `Neighbourhood` and `TotalBikes`.
+  - **Operational Observation:** Switching from `Is less than 50` to `Decreases below 50` stopped repeated 5-minute activation storms while keeping the rule `Running` and recording natural threshold crossings. Post-fix Teams delivery to the recipient was not independently confirmed during the observation window.
 
-1. `Total Available Bikes`
-2. `Empty Docks`
-3. `Top 10 Neighbourhoods by Available Bikes`
-4. `Bike Availability by Neighbourhood`
-5. `Total Bike Availability Trend`
+---
 
-The dashboard includes exact integer KPI values, live refresh, a default `Last 1 hour` time range, a trend connected to `_startTime` and `_endTime`, total-dock reconciliation, availability percentage, and latest-per-bikepoint snapshot logic using `arg_max(ingestion_time(), *)`.
+## CI/CD and ALM
 
-The dashboard was validated in Viewing mode with active live refresh.
+The project enforces automated code/query quality gates and structured workspace promotion:
 
-## Activator alert
+1. **Continuous Integration (GitHub Actions — `.github/workflows/ci.yml`):**
+   - Triggers automatically on every `push` / pull request targeting `main`.
+   - Installs pinned dev dependencies from `requirements-dev.txt`.
+   - Runs **`Ruff`** (configured in `pyproject.toml`) for linting and formatting compliance.
+   - Runs **`Pytest`** (`tests/test_kql_queries.py`) to validate KQL query structure, invariants, and repository integrity before merge.
+2. **Source Control & ALM (`Dev → Test`):**
+   - The `Dev` workspace is connected to GitHub (`main`) via native **Fabric Git integration** (`BikeAnalyticsEventhouse`, `BikeAnalyticsEventstream`, `BikeAnalyticsDashboard`, `BikeAvailabilityActivator`).
+   - **Fabric Deployment Pipelines** promote validated artifacts cleanly from **`Dev` → `Test`**.
 
-`BikeAvailabilityActivator` contains the rule:
+### Post-Deployment Manual Steps
 
-```text
-Low Bike Availability Alert
-```
+Because Microsoft Fabric does not declaratively deploy streaming runtime states, environment-bound connections, or runtime Activator condition edits via Git/Deployment Pipelines, complete these steps after every `Dev → Test` promotion:
 
-The final runtime rule is:
+1. **Verify Connections & Destinations:** Open `BikeAnalyticsEventstream` in the target workspace and confirm `BikeAnalyticsDestination` (`BikeShareRaw`) and `BikeAvailabilityDestination` (`BikeAvailabilityMinute`) point to the target `BikeAnalyticsKQL` database.
+2. **Activate Eventstream:** Manually start/activate `BikeAnalyticsEventstream` to begin sample-stream ingestion and aggregation.
+3. **Configure/Verify Activator Runtime Rule:** Open `BikeAvailabilityActivator` and explicitly verify/set the runtime rule (Git sync does not surface runtime condition changes as pending diffs):
+   - **Attribute:** `TotalBikes` | **Condition:** `Decreases below` | **Value:** `50` | **Occurrence:** `Every time the condition is met`
+   - **Action:** Microsoft Teams message (confirm target recipient permissions and avoid repeated test triggers to prevent throttling).
+4. **Run Smoke Validation:** Execute the raw and grain-validation queries in `BikeAnalyticsKQL` to confirm active ingestion and `0` duplicate keys.
 
-| Setting | Value |
-|---|---|
-| Object | `Neighbourhood` |
-| Monitored attribute | `TotalBikes` |
-| Condition | `Decreases below` |
-| Threshold | `50` |
-| Occurrence | `Every time the condition is met` |
-| Action | Microsoft Teams message |
-| Message headline | `Low bike availability detected` |
-| Context | `Neighbourhood`, `TotalBikes` |
-| Runtime status | Running |
+---
 
-The transition condition detects:
+## Known Limitations
 
-```text
-TotalBikes >= 50 -> TotalBikes < 50
-```
+- **No full IaC for streaming runtime state:** Eventstream activation, target environment bindings, and Activator runtime rule edits (`Decreases below 50`) are not fully declarative in Git and require manual post-deployment steps.
+- **Historical continuity gap:** The retained dataset contains 1 partial window and 2 missing windows (`2026-11-08 02:47–02:49 UTC`) with no automated backfill implemented.
+- **Teams alerting & throttling:** Delivery relies on recipient availability and Fabric Activator throttling policies; delivery of a new Teams message after the rule fix was not independently confirmed during the observation window.
+- **Continuous metric growth:** Row and window counts increase continuously while Eventstream remains active.
+- **Excluded secrets:** Connection credentials, tokens, and Teams recipients are intentionally kept out of source control.
 
-This design avoids repeatedly activating the rule while a neighbourhood remains continuously below the threshold.
+---
 
-An earlier implementation used a persistent `Is less than 50` condition and generated excessive activations. The recipient was temporarily throttled by Fabric Activator. The rule was corrected to use a threshold-crossing condition.
-
-Post-change observation confirmed that the rule remained running, repeated five-minute activation batches stopped, and a natural post-change activation was recorded. No artificial test action was used after the correction. Delivery of a new post-change Teams message was not independently confirmed during the observation period.
-
-### Activator Git limitation
-
-Microsoft Fabric Source control continued to show zero pending changes after the runtime condition was changed. The Fabric workspace contained the corrected running rule, but the runtime condition change was not surfaced as a new Git change.
-
-After deployment or repository synchronization, verify or configure the Activator rule manually:
-
-```text
-Attribute: TotalBikes
-Condition: Decreases below
-Value: 50
-Occurrence: Every time the condition is met
-Action: Teams message
-Context: Neighbourhood, TotalBikes
-```
-
-Do not assume that the synchronized Activator artifact alone guarantees reproduction of the final runtime rule configuration.
-
-## Real-Time Hub
-
-Real-Time Hub exposes and previews the streaming assets used by the solution, including `BikeAnalyticsEventstream-stream` and `BikeShareRaw`.
-
-## Source control
-
-The Microsoft Fabric workspace is connected to this GitHub repository through native Git integration. Fabric-managed artifacts include the Real-Time Dashboard, Eventhouse and KQL databases, Eventstream, and Activator.
-
-The workspace is synchronized with the `main` branch. The audited dashboard improvements were committed with:
-
-```text
-Improve real-time dashboard KPIs and time filtering
-```
-
-Runtime Activator rule settings require separate verification because the final condition change did not appear as a pending Git modification.
-
-## Prerequisites
-
-Reproducing the project requires:
-
-- a Microsoft Fabric tenant,
-- active Fabric capacity or an eligible Fabric Trial,
-- permission to create a Fabric workspace,
-- access to Microsoft Fabric Real-Time Intelligence,
-- permission to create Eventstream, Eventhouse, KQL Database, Real-Time Dashboard, and Activator items,
-- a GitHub repository available for Fabric Git integration,
-- permission to configure Microsoft Teams actions,
-- access to the London Bike Share sample stream.
-
-Connection credentials, recipients, and environment-specific settings are not stored in the repository.
-
-## Reproduce the project
-
-### 1. Create the workspace
-
-Create a Microsoft Fabric workspace assigned to active Fabric capacity.
-
-### 2. Connect source control
-
-Connect the workspace to this repository and the `main` branch through Microsoft Fabric Git integration. Synchronize the supported Fabric artifacts.
-
-### 3. Verify Eventhouse and KQL Database
-
-Open `BikeAnalyticsEventhouse`. Confirm that `BikeAnalyticsKQL` exists and contains or can receive:
-
-```text
-BikeShareRaw
-BikeAvailabilityMinute
-```
-
-### 4. Verify the Eventstream
-
-Open `BikeAnalyticsEventstream` and confirm:
-
-- source: `BikeShareSource`,
-- raw destination: `BikeAnalyticsDestination`,
-- raw table: `BikeShareRaw`,
-- aggregation operator: `GroupBikeAvailabilityByNeighbourhood`,
-- aggregation: `SUM(No_Bikes)`,
-- grouping: `Neighbourhood`,
-- window: one-minute tumbling,
-- offset: zero seconds,
-- aggregated destination: `BikeAvailabilityDestination`,
-- aggregated table: `BikeAvailabilityMinute`.
-
-Activate the Eventstream when all connections and mappings are correct.
-
-### 5. Validate persisted data
-
-Run the KQL validation queries documented in this README. Confirm that source rows are being ingested, 19 neighbourhoods are represented, required fields are populated, coordinate ranges are valid, operational values are nonnegative, the minute-table grain is unique, and current ingestion timestamps are recent.
-
-### 6. Verify the Real-Time Dashboard
-
-Open `BikeAnalyticsDashboard` and confirm:
-
-- live refresh is enabled,
-- KPI values are displayed as full integers,
-- `Empty Docks` is not truncated,
-- the table contains 19 neighbourhoods,
-- the trend uses `_startTime` and `_endTime`,
-- `Last 1 hour` restricts the trend to approximately the latest 60 minute windows.
-
-### 7. Verify the Activator rule
-
-Open `BikeAvailabilityActivator` and manually verify or configure:
-
-```text
-Attribute: TotalBikes
-Condition: Decreases below
-Value: 50
-Occurrence: Every time the condition is met
-Action: Teams message
-Context: Neighbourhood, TotalBikes
-```
-
-Confirm that the intended recipient is authorized to receive Fabric Activator messages. Avoid repeated test actions if the recipient has previously been throttled.
-
-### 8. Verify Git synchronization
-
-Return to the workspace and confirm that Source control shows zero pending changes, supported artifacts show `Synced`, and the workspace is connected to `main`.
-
-## Trial and platform considerations
-
-The project was built in Microsoft Fabric Trial using built-in sample data.
-
-A classic Power BI workspace app was not created because the primary visualization is a Real-Time Dashboard, which is shared directly. A separate Power BI report was intentionally not added because it would duplicate the operational analytics already provided by the Real-Time Dashboard.
-
-## Known limitations
-
-- Streaming row and window counts continue to increase while the Eventstream is active.
-- The retained history contains one confirmed continuity incident consisting of one partial window and two missing windows.
-- The exact cause of the historical continuity incident could not be verified from retained telemetry.
-- Missing historical windows were not reconstructed with synthetic data.
-- Microsoft Teams delivery depends on recipient availability and Fabric Activator throttling controls.
-- A previously noisy alert definition caused recipient throttling.
-- The corrected Activator rule uses `Decreases below 50`.
-- Delivery of a new Teams message after the final rule correction was not independently confirmed during the observation period.
-- The final runtime Activator condition did not appear as a pending Git modification.
-- Activator runtime settings must be verified manually after deployment.
-- Environment-specific connections, recipients, and credentials are not stored in Git.
-- The project does not implement automatic backfilling for missing streaming windows.
-- Deployment pipelines and automated CI/CD tests are outside the current project scope.
-
-## Skills demonstrated
-
-- Microsoft Fabric
-- Microsoft Fabric Real-Time Intelligence
-- Real-Time Hub
-- Eventstream ingestion
-- no-code stream processing
-- Eventhouse
-- KQL Database
-- KQL Queryset
-- Kusto Query Language
-- streaming data-quality validation
-- minute-window validation
-- real-time operational monitoring
-- Real-Time Dashboard development
-- dashboard parameters
-- Activator state-transition rules
-- Microsoft Teams actions
-- Git integration
-- GitHub source control
-- technical documentation
-- incident and limitation documentation
-
-## Repository structure
+## Repository Structure
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 ├── BikeAnalyticsDashboard.KQLDashboard/
 ├── BikeAnalyticsEventhouse.Eventhouse/
 ├── BikeAnalyticsEventstream.Eventstream/
 ├── BikeAvailabilityActivator.Reflex/
+├── tests/
+│   └── test_kql_queries.py
 ├── LICENSE
 ├── README.md
+├── pyproject.toml
 ├── real-time-dashboard.png
+├── requirements-dev.txt
 └── workspace-overview.png
 ```
 
-## Project status
+---
 
-The following components are operational and audited:
+## Quickstart / Reproduction
 
-- real-time ingestion,
-- raw event storage,
-- one-minute stream aggregation,
-- KQL data validation,
-- grain and duplicate validation,
-- latest-state operational queries,
-- Real-Time Dashboard,
-- live time filtering,
-- Activator threshold-crossing logic,
-- workspace access control,
-- GitHub source control.
+- **Prerequisites:** Microsoft Fabric capacity/Trial with Real-Time Intelligence enabled, GitHub repo access, and Teams action permissions.
+- **Local CI Validation:**
+  ```bash
+  pip install -r requirements-dev.txt
+  ruff check .
+  pytest
+  ```
+- **Fabric Deployment:** Create a workspace → connect via Fabric Git integration (`main`) → verify `BikeAnalyticsEventhouse` (`BikeShareRaw`, `BikeAvailabilityMinute`) → follow the [Post-Deployment Manual Steps](#post-deployment-manual-steps).
 
-The project remains under active development and can be updated as Microsoft Fabric introduces new Real-Time Intelligence capabilities and recommended practices.
+---
+
+## Tech Stack & Skills Demonstrated
+
+- **Streaming & Storage:** Microsoft Fabric Real-Time Intelligence, Real-Time Hub, Eventstream (no-code tumbling windows), Eventhouse, KQL Database, Kusto Query Language (KQL).
+- **Observability & Alerting:** Real-Time Dashboard (`_startTime`/`_endTime` parameters, `arg_max()` snapshots), Data Activator state-transition rules, Microsoft Teams integration, stream continuity & grain auditing.
+- **CI/CD & Engineering Governance:** GitHub Actions, Pytest, Ruff (`pyproject.toml`), Fabric Git integration, Fabric Deployment Pipelines (`Dev → Test`).
+
+---
 
 ## License
 
